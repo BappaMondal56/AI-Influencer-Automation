@@ -1,0 +1,125 @@
+import random
+import json
+import os
+from datetime import datetime, timedelta
+from apscheduler.schedulers.blocking import BlockingScheduler
+
+from app_queue.redis_client import get_redis
+from db.ai_creator_queries import get_active_ai_creators
+from db.ai_post_queries import (
+    insert_scheduled_post,
+    count_posts_today,
+    get_used_media
+)
+
+MEDIA_DIR = "data/media/images"
+REDIS_QUEUE = "ai_post_queue"
+
+
+# def random_time_in_active_hours(active_hours):
+
+#     start = active_hours["start"]
+#     end = active_hours["end"]
+
+#     sh, sm = map(int, start.split(":"))
+#     eh, em = map(int, end.split(":"))
+
+#     start_min = sh * 60 + sm
+#     end_min = eh * 60 + em
+
+#     rand = random.randint(start_min, end_min)
+
+#     hour = rand // 60
+#     minute = rand % 60
+
+#     now = datetime.now()
+
+#     scheduled = now.replace(
+#         hour=hour,
+#         minute=minute,
+#         second=0,
+#         microsecond=0
+#     )
+
+#     if scheduled < now:
+#         scheduled += timedelta(days=1)
+
+#     return scheduled
+
+
+def schedule_posts():
+
+    r = get_redis()
+
+    creators = get_active_ai_creators()
+
+    for creator in creators:
+
+        freq = creator["posting_frequency"]
+        max_posts = freq["max_per_day"]
+
+        posts_today = count_posts_today(creator["id"])
+
+        if posts_today >= max_posts:
+            continue
+
+        posts_needed = max_posts - posts_today
+
+        all_images = [
+            f for f in os.listdir(MEDIA_DIR)
+            if f.lower().endswith((".jpg", ".jpeg", ".png"))
+        ]
+
+        used_images = get_used_media(creator["id"])
+
+        available_images = [
+            img for img in all_images if img not in used_images
+        ]
+
+        if not available_images:
+            print(f"No images available for {creator['username']}")
+            continue
+
+        for _ in range(posts_needed):
+
+            if not available_images:
+                break
+
+            media_url = random.choice(available_images)
+            available_images.remove(media_url)
+
+            scheduled_time = random_time_in_active_hours(
+                creator["active_hours"]
+            )
+
+            post_id = insert_scheduled_post(
+                creator["id"],
+                None,
+                None,
+                media_url,
+                scheduled_time
+            )
+
+            job = {
+                "post_id": post_id,
+                "creator_id": creator["id"],
+                "file_name": media_url,
+                "scheduled_time": scheduled_time.isoformat()
+            }
+
+            score = scheduled_time.timestamp()
+
+            r.zadd(REDIS_QUEUE, {json.dumps(job): score})
+
+            print(
+                f"📅 Scheduled post {post_id} for {creator['username']} at {scheduled_time}"
+            )
+
+    print("✅ Scheduler cycle complete")
+
+
+scheduler = BlockingScheduler()
+
+scheduler.add_job(schedule_posts, "interval", hours=1)
+
+scheduler.start()

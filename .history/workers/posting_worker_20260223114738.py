@@ -1,0 +1,82 @@
+import json
+import time
+import random
+import os
+import requests
+
+from queue.redis_client import get_redis
+from auth.token_manager import get_bearer_token
+from config import API_POST_URL
+
+MEDIA_DIR = "data/media/images"
+CAPTIONS_FILE = "data/captions.txt"
+POSTED_FILE = "data/posted.json"
+
+def load_posted():
+    with open(POSTED_FILE, "r") as f:
+        return json.load(f)["posted_files"]
+
+def save_posted(posted):
+    with open(POSTED_FILE, "w") as f:
+        json.dump({"posted_files": posted}, f, indent=2)
+
+def get_random_caption():
+    with open(CAPTIONS_FILE, "r") as f:
+        lines = f.read().splitlines()
+    return random.choice(lines)
+
+def post_to_api(file_name):
+    token = get_bearer_token()
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json"
+    }
+
+    caption = get_random_caption()
+
+    data = {
+        "access_type": "public",
+        "post_with_story": random.choice(["on", "off"]),
+        "text": caption,
+        "price": 0,
+        "release_date": "",
+        "expire_date": ""
+    }
+
+    file_path = os.path.join(MEDIA_DIR, file_name)
+
+    files = {
+        "attachments[0]": open(file_path, "rb")
+    }
+
+    res = requests.post(API_POST_URL, headers=headers, data=data, files=files)
+    return res.status_code, res.text
+
+def main():
+    r = get_redis()
+
+    while True:
+        _, raw = r.brpop("ai_post_queue")
+        job = json.loads(raw)
+
+        file_name = job["file_name"]
+
+        posted = load_posted()
+        if file_name in posted:
+            print(f"⚠️ Skipping duplicate: {file_name}")
+            continue
+
+        time.sleep(random.uniform(5, 20))  # natural delay
+
+        status, text = post_to_api(file_name)
+        print("📤 API Response:", status, text)
+
+        if status == 200:
+            posted.append(file_name)
+            save_posted(posted)
+        else:
+            print("❌ Failed, will retry later")
+
+if __name__ == "__main__":
+    main()
